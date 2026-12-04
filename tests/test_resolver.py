@@ -432,3 +432,41 @@ async def test_resolver_prioritizes_local_jurisdiction_before_search_slice_for_d
     )
     assert "H21.38" in {u.code for u in res.units}
     assert called == [["H21.38"]]
+
+
+@pytest.mark.asyncio
+async def test_resolver_skips_choose_candidate_when_extraction_llm_gated(settings):
+    import sqlite3
+
+    with sqlite3.connect(settings.lookup_db) as conn:
+        conn.execute(
+            "INSERT INTO recipients VALUES (?,?,?,?,?,?,?,?,?,0,'{}')",
+            ("comm_zzz_gl_gate", "comm_zzz_gl_gate", "Ban Quản lý các dự án đầu tư xây dựng tỉnh Gia Lai",
+             "Ban Quản lý các dự án đầu tư xây dựng tỉnh Gia Lai", "Ban Quản lý các dự án đầu tư xây dựng tỉnh Gia Lai",
+             "H21.38", "int_province_comm", "INT_PROVINCE_UNIT", ""),
+        )
+    registry = Registry(settings)
+    registry.tenant_id = "vpub"
+
+    called = []
+
+    class PickingProvider:
+        async def choose_candidate(self, m, candidates, metadata):
+            called.append([c["code"] for c in candidates])
+            return candidates[0]["recipient_id"]
+
+    res = await resolve_mentions(
+        Extraction(
+            mentions=[mention("Ban Quản lý đầu tư xây dựng tỉnh", "unit", "noi_nhan", mid="m_search")],
+            status="complete",
+            audit={"llm_gated": True, "llm_gate_reason": "rules_confident"},
+        ),
+        registry,
+        DocumentMetadata(document_id="doc-gate", issuer="UBND tỉnh Gia Lai"),
+        "job-gate",
+        "h-gate",
+        provider=PickingProvider(),
+    )
+    assert called == []
+    assert res.audit.get("llm_gate_skipped_choose") == 1
+    assert any(u.reason == "not_in_registry" for u in res.unresolved)

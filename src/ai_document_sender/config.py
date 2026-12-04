@@ -40,6 +40,7 @@ class Settings:
     provider_reasoning: str = "off"
     provider_max_tokens: int = 2048
     provider_compact_input: bool = True
+    llm_gate: bool = False
     max_file_bytes: int = 20 * 1024 * 1024
     max_pages: int = 100
     max_vision_pages: int = 6
@@ -107,6 +108,7 @@ class Settings:
             "provider_reasoning": ("SENDER_PROVIDER_REASONING", lambda v: v.strip().lower()),
             "provider_max_tokens": ("SENDER_PROVIDER_MAX_TOKENS", int),
             "provider_compact_input": ("SENDER_PROVIDER_COMPACT_INPUT", _parse_bool),
+            "llm_gate": ("SENDER_LLM_GATE", _parse_bool),
             "max_file_bytes": ("SENDER_MAX_FILE_BYTES", int),
             "max_pages": ("SENDER_MAX_PAGES", int), "max_vision_pages": ("SENDER_MAX_VISION_PAGES", int),
             "poppler_path": ("SENDER_POPPLER_PATH", str), "lease_seconds": ("SENDER_LEASE_SECONDS", int),

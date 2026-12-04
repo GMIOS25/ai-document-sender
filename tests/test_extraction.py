@@ -781,3 +781,91 @@ def test_clean_stage1_recipient_text_preserved_and_wrapped_luu_colon_communes_de
     model_dup = make_mention("Chủ tịch UBND tỉnh", "role", 1, "noi_nhan", "- Chủ tịch UBND tỉnh (b/c);", qualifier="b/c")
     deduped = _deduplicate_mentions([model_dup], rules)
     assert sum(1 for m in deduped if "Chủ tịch UBND tỉnh" in m.raw) == 1
+
+
+def test_llm_gate_skips_provider_when_rules_are_confident():
+    provider = FakeProvider({"mentions": [], "status": "complete", "review_reasons": [], "ocr_pages": []})
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=pages()):
+        gated_result = asyncio.run(
+            extract_document(Path(tmp) / "main.pdf", provider, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp), llm_gate=True))
+        )
+    assert gated_result.status == "complete"
+    assert gated_result.review_reasons == []
+    assert gated_result.audit["llm_gated"] is True
+    assert gated_result.audit["llm_gate_reason"] == "rules_confident"
+    assert gated_result.audit["provider_used"] is False
+    assert provider.calls == []
+    assert any(m.raw == "V5" for m in gated_result.mentions)
+
+    # Default llm_gate=False still calls provider on clean text.
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=pages()):
+        ungated_result = asyncio.run(
+            extract_document(Path(tmp) / "main.pdf", provider, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp)))
+        )
+    assert len(provider.calls) == 1
+    assert "llm_gated" not in ungated_result.audit
+
+
+def test_llm_gate_escalates_on_vision_reference_low_conf_or_missing_noi_nhan():
+    # 1. Vision required (hybrid image region)
+    hybrid = pages("Kính gửi: Sở Y tế.\n" + ("Nội dung văn bản. " * 100))
+    hybrid[0]["images"] = [{"bbox": [40, 570, 330, 800]}]
+    payload_vision = {
+        "mentions": [{"raw": "Chủ tịch UBND tỉnh", "kind": "role", "evidence": [{"page": 1, "section": "noi_nhan", "raw": "Chủ tịch UBND tỉnh"}]}],
+        "status": "complete",
+        "review_reasons": [],
+        "ocr_pages": [{"page": 1, "text": "Nơi nhận:\n- Chủ tịch UBND tỉnh;"}],
+    }
+    p1 = FakeProvider(payload_vision)
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=hybrid), patch(
+        "ai_document_sender.extraction._render_pages", return_value=[{"page": 1, "data_url": "data:image/png;base64,AA=="}]
+    ):
+        r1 = asyncio.run(extract_document(Path(tmp) / "hybrid.pdf", p1, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp), llm_gate=True)))
+    assert r1.audit["llm_gated"] is False
+    assert r1.audit["llm_gate_reason"] == "vision_required"
+    assert len(p1.calls) == 1
+
+    # 2. Unsupported reference in Nơi nhận
+    ref_pages = pages("Nơi nhận:\n- Các đơn vị tại mục 2;\n- Lưu: VT, V1.")
+    p2 = FakeProvider({"mentions": [], "status": "complete", "review_reasons": [], "ocr_pages": []})
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=ref_pages):
+        r2 = asyncio.run(extract_document(Path(tmp) / "ref.pdf", p2, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp), llm_gate=True)))
+    assert r2.audit["llm_gated"] is False
+    assert len(p2.calls) == 1
+
+    # 3. Low-confidence local OCR page
+    low_conf = pages()
+    low_conf[0]["local_ocr_low_confidence"] = True
+    p3 = FakeProvider({"mentions": [], "status": "complete", "review_reasons": [], "ocr_pages": []})
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=low_conf), patch(
+        "ai_document_sender.extraction._render_pages", return_value=[{"page": 1, "data_url": "data:image/png;base64,AA=="}]
+    ):
+        r3 = asyncio.run(extract_document(Path(tmp) / "low.pdf", p3, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp), llm_gate=True)))
+    assert r3.audit["llm_gated"] is False
+    assert len(p3.calls) == 1
+
+    # 4. Missing Nơi nhận section
+    no_nn = pages("Kính gửi:\n- Sở Tài chính.")
+    p4 = FakeProvider({"mentions": [], "status": "complete", "review_reasons": [], "ocr_pages": []})
+    with tempfile.TemporaryDirectory() as tmp, patch("ai_document_sender.extraction._read_pages", return_value=no_nn):
+        r4 = asyncio.run(extract_document(Path(tmp) / "nonn.pdf", p4, DocumentMetadata(document_id="1"), Settings(runtime_dir=Path(tmp), llm_gate=True)))
+    assert r4.audit["llm_gated"] is False
+    assert len(p4.calls) == 1
+
+
+def test_render_pages_falls_back_to_pypdfium2_when_poppler_missing(tmp_path):
+    from reportlab.pdfgen import canvas
+    from ai_document_sender.extraction import _render_pages
+
+    pdf_path = tmp_path / "sample.pdf"
+    c = canvas.Canvas(str(pdf_path))
+    c.drawString(50, 750, "Test PDF")
+    c.showPage()
+    c.save()
+
+    missing_poppler = tmp_path / "no_poppler"
+    with patch("ai_document_sender.extraction.shutil.which", return_value=None):
+        images = _render_pages(pdf_path, [1], Settings(runtime_dir=tmp_path, poppler_path=str(missing_poppler)))
+    assert len(images) == 1
+    assert images[0]["page"] == 1
+    assert images[0]["data_url"].startswith("data:image/png;base64,")

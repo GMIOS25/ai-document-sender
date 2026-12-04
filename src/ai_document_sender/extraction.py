@@ -295,20 +295,47 @@ def select_vision_pages(pages, limit=6):
 
 def _render_pages(path, page_numbers, settings):
     executable = settings.poppler_path
-    if executable and Path(executable).is_dir():
-        executable = str(Path(executable)/("pdftoppm.exe" if os.name == "nt" else "pdftoppm"))
+    if executable:
+        candidate = Path(executable)
+        if candidate.is_dir():
+            candidate = candidate / ("pdftoppm.exe" if os.name == "nt" else "pdftoppm")
+        executable = str(candidate) if candidate.is_file() else None
     executable = executable or shutil.which("pdftoppm")
-    if not executable:
-        raise ExtractionError("renderer_unavailable", "Poppler pdftoppm is not configured")
-    settings.runtime_dir.mkdir(parents=True, exist_ok=True)
+    if executable:
+        settings.runtime_dir.mkdir(parents=True, exist_ok=True)
+        images = []
+        with tempfile.TemporaryDirectory(prefix="vision-", dir=settings.runtime_dir) as tmp:
+            for page in page_numbers:
+                target = Path(tmp)/f"page-{page}"
+                # Native subprocess arguments, no shell; documents cannot inject commands.
+                subprocess.run([str(executable), "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2000", "-png", str(Path(path).resolve()), str(target)], check=True, timeout=min(30, max(1, settings.provider_timeout_seconds)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                content = target.with_suffix(".png").read_bytes()
+                images.append({"page": page, "data_url": "data:image/png;base64,"+base64.b64encode(content).decode("ascii")})
+        return images
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        raise ExtractionError("renderer_unavailable", "Poppler pdftoppm is not configured") from None
     images = []
-    with tempfile.TemporaryDirectory(prefix="vision-", dir=settings.runtime_dir) as tmp:
-        for page in page_numbers:
-            target = Path(tmp)/f"page-{page}"
-            # Native subprocess arguments, no shell; documents cannot inject commands.
-            subprocess.run([str(executable), "-f", str(page), "-l", str(page), "-singlefile", "-scale-to", "2000", "-png", str(Path(path).resolve()), str(target)], check=True, timeout=min(30, max(1, settings.provider_timeout_seconds)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            content = target.with_suffix(".png").read_bytes()
-            images.append({"page": page, "data_url": "data:image/png;base64,"+base64.b64encode(content).decode("ascii")})
+    doc = pdfium.PdfDocument(str(Path(path).resolve()))
+    try:
+        for page_num in page_numbers:
+            pdf_page = doc[page_num - 1]
+            try:
+                w, h = pdf_page.get_size()
+                scale = 2000.0 / max(w, h, 1.0)
+                bmp = pdf_page.render(scale=scale)
+                try:
+                    pil_img = bmp.to_pil()
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="PNG")
+                finally:
+                    bmp.close()
+            finally:
+                pdf_page.close()
+            images.append({"page": page_num, "data_url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")})
+    finally:
+        doc.close()
     return images
 
 
@@ -521,6 +548,28 @@ def _ground_model(payload, pages, images):
     return output, list(dict.fromkeys(reasons))
 
 
+def should_skip_llm(pages, rules, rule_reasons, chosen, vision_reasons=(), local_reasons=()):
+    """Return (skip: bool, reason: str) for the rule-first LLM gate."""
+    if chosen or vision_reasons:
+        return False, "vision_required"
+    if local_reasons:
+        return False, "local_ocr_issues"
+    if any(p.get("local_ocr_low_confidence") for p in pages):
+        return False, "local_ocr_low_confidence"
+    if any(not p.get("text", "").strip() and not p.get("blank") for p in pages):
+        return False, "empty_page_text"
+    if not rules:
+        return False, "no_rule_mentions"
+    if rule_reasons:
+        return False, "rule_reasons_present"
+    sections = {e.section for m in rules for e in m.evidence}
+    if "noi_nhan" not in sections:
+        return False, "missing_noi_nhan"
+    if "body_reference" in sections or any(m.kind == "reference" for m in rules):
+        return False, "has_reference"
+    return True, "rules_confident"
+
+
 async def extract_document(path, provider, metadata, settings):
     started = time.monotonic()
     pages = await asyncio.to_thread(_read_pages, path, settings)
@@ -547,6 +596,13 @@ async def extract_document(path, provider, metadata, settings):
             reasons.append("unreadable_region")
         audit["duration_ms"] = round((time.monotonic()-started)*1000, 2)
         return Extraction(mentions=rules, status="partial", review_reasons=list(dict.fromkeys(reasons)), pages=pages, audit=audit)
+    if settings.llm_gate:
+        skip_llm, gate_reason = should_skip_llm(pages, rules, rule_reasons, chosen, vision_reasons, local_reasons)
+        audit["llm_gated"] = skip_llm
+        audit["llm_gate_reason"] = gate_reason
+        if skip_llm:
+            audit["duration_ms"] = round((time.monotonic()-started)*1000, 2)
+            return Extraction(mentions=rules, status="complete", review_reasons=[], pages=pages, audit=audit)
     images, reasons = [], list(vision_reasons) + local_reasons
     if chosen:
         try:

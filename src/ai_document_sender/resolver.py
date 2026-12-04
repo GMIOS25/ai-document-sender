@@ -183,6 +183,8 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
         mentions=extraction.mentions, review_reasons=list(extraction.review_reasons),
         audit={"extraction":extraction.audit,"resolution_context":{"department_code":department,"department_source":department_source}})
     chosen, group_selections, group_dependencies = {}, {}, {}
+    extraction_llm_gated = bool((extraction.audit or {}).get("llm_gated"))
+    llm_gate_skipped_choose = 0
     ct_mentions = [m for m in extraction.mentions if normalize(m.raw) == "ct"]
     ct_count = len(ct_mentions)
     has_qualified_so_ct = any(normalize(m.qualifier) == "so" for m in ct_mentions) or any(
@@ -402,7 +404,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                 roleish = mention.kind == "role" or normalize(query).startswith(("chu tich ", "pho chu tich ", "pho chanh ", "chanh van "))
                 if roleish:
                     reason = "ambiguous_role" if candidates else "not_in_registry"
-                elif provider and candidates:
+                elif provider and candidates and not extraction_llm_gated:
                     try:
                         selected = await provider.choose_candidate(mention, [r.model_dump(mode="json") for r in candidates],
                                                                    metadata.model_dump(mode="json", exclude={"publication"}))
@@ -416,6 +418,8 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                     except Exception as error:
                         reason = "invalid_model_output" if getattr(error, "code", None) == "invalid_model_output" else "provider_unavailable"
                 else:
+                    if provider and candidates and extraction_llm_gated:
+                        llm_gate_skipped_choose += 1
                     reason = "not_in_registry"
         if not candidates and not reason:
             reason = "not_in_registry"
@@ -515,6 +519,8 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
     result.selection_plan = list(group_selections.values())
     if group_dependencies:
         result.audit["group_dependencies"] = list(group_dependencies.values())
+    if llm_gate_skipped_choose:
+        result.audit["llm_gate_skipped_choose"] = llm_gate_skipped_choose
     apply_publication_policy(result, registry, metadata)
     result.timings_ms["resolution"] = round((perf_counter()-started)*1000,2)
     # Revalidate after filling lists so needs_review invariant is always enforced.
