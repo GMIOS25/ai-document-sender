@@ -89,7 +89,7 @@ async def test_vpub_btcd_ldcv_and_20_unit_rules():
             "sha",
         )
         assert [r.code for r in result.units] == ["H21.21.01"], f"{alias} non-TD got units {result.units}"
-        assert {r.recipient_id for r in result.people} == {"internal_397"}, f"{alias} non-TD unexpectedly matched people {[r.recipient_id for r in result.people]}"
+        assert {r.recipient_id for r in result.people} == {"internal_397", "internal_504", "internal_516"}, f"{alias} non-TD unexpectedly matched people {[r.recipient_id for r in result.people]}"
 
     for alias, sec in [
         ("LĐ và CV Văn phòng UBND tỉnh", "noi_nhan"),
@@ -278,7 +278,7 @@ async def test_vpub_kho_bac_ct_and_project_boards():
         "job",
         "sha",
     )
-    assert {r.code for r in res_sncl.units} == {"H21.43", "H21.22", "H21.39", "H21.38", "H21.40", "H21.41", "H21.49", "H21.21"}
+    assert {r.code for r in res_sncl.units} == {"H21.43", "H21.22", "H21.39", "H21.38", "H21.40", "H21.41", "H21.49", "H21.21", "H21.25", "H08.70"}
 
     for raw, expected_code in [
         ("Ban Quản lý các dự án đầu tư xây dựng tỉnh", "H21.38"),

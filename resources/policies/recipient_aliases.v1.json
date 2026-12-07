@@ -224,6 +224,27 @@
       "verification_status": "verified",
       "verified_by": "user_review",
       "evidence": "Ban QLDA Giao thông và Dân dụng BQL variant"
+    },
+    {
+      "raw_alias": "DT&TG",
+      "canonical_name": "Sở Dân tộc và Tôn giáo",
+      "verification_status": "verified",
+      "verified_by": "user_review",
+      "evidence": "Sở Dân tộc và Tôn giáo abbreviation in recipient section"
+    },
+    {
+      "raw_alias": "GG&ĐT",
+      "canonical_name": "Sở Giáo dục và Đào tạo",
+      "verification_status": "verified",
+      "verified_by": "user_review",
+      "evidence": "OCR/typo abbreviation of Sở Giáo dục và Đào tạo in recipient section"
+    },
+    {
+      "raw_alias": "KHCT",
+      "canonical_name": "Sở Khoa học và Công nghệ",
+      "verification_status": "verified",
+      "verified_by": "user_review",
+      "evidence": "Typo abbreviation of Sở Khoa học và Công nghệ in recipient section"
     }
   ],
   "staff_code": {

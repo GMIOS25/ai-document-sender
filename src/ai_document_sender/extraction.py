@@ -242,6 +242,18 @@ def _read_pages(path, settings):
                     if _has_interleaved_lines(raw_cropped):
                         cropped_words = cropped.extract_words(x_tolerance=2, y_tolerance=1)
                         raw_cropped = cropped.extract_text(x_tolerance=2, y_tolerance=1) or ""
+                    if not HEADERS["noi_nhan"].search(unicodedata.normalize("NFC", raw_cropped)):
+                        # Retry tighter crop top if line immediately above bled into "Nơi nhận:".
+                        for tight_top in (max(0, header["top"] - 0.5), header["top"]):
+                            tight_bbox = [0, tight_top, min(page.width, right), page.height]
+                            tight_crop = page.crop(tuple(tight_bbox))
+                            tight_text = tight_crop.extract_text(x_tolerance=2, y_tolerance=1) or ""
+                            if HEADERS["noi_nhan"].search(unicodedata.normalize("NFC", tight_text)):
+                                bbox = tight_bbox
+                                record["recipient_bbox"] = bbox
+                                cropped_words = tight_crop.extract_words(x_tolerance=2, y_tolerance=1)
+                                raw_cropped = tight_text
+                                break
                     record["recipient_text"] = _merge_luu_subscripts(raw_cropped, cropped_words)
                     break
                 if not text.strip() and not page.images and not page.curves and not page.rects and len(page.lines) < 3:
@@ -490,6 +502,8 @@ def _ground_model(payload, pages, images):
         # The rules expand these routing links; they are never recipient names.
         if reference_target(normalized(item.raw).strip(" -–—•;.")) is not None:
             continue
+        if re.match(r"^(?:[-–—•]\s*)?Lưu\s*(?:[:：]|\b(?:VT|[TVNCX]\d))", normalized(item.raw), re.I):
+            continue
         if not body_evidence and any(e.section == "noi_nhan" and reference_target(e.raw.strip(" -–—•")) is not None for e in item.evidence):
             continue
         if body_evidence:
@@ -565,7 +579,13 @@ def should_skip_llm(pages, rules, rule_reasons, chosen, vision_reasons=(), local
     sections = {e.section for m in rules for e in m.evidence}
     if "noi_nhan" not in sections:
         return False, "missing_noi_nhan"
-    if "body_reference" in sections or any(m.kind == "reference" for m in rules):
+    has_non_footnote_body_ref = any(
+        e.section == "body_reference"
+        and not any(re.search(r"[a-zà-ỹ\)][1-9]$", ref.strip(), re.I) for ref in m.references)
+        for m in rules
+        for e in m.evidence
+    )
+    if has_non_footnote_body_ref or any(m.kind == "reference" for m in rules):
         return False, "has_reference"
     return True, "rules_confident"
 

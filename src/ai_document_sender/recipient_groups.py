@@ -21,6 +21,24 @@ PARTY_COMMUNE_SELECTORS = {
     "dang uy xa phuong", "dang uy phuong xa",
     "toan bo dang uy cac xa phuong", "toan bo dang uy cac phuong xa",
     "tat ca dang uy cac xa phuong", "tat ca dang uy cac phuong xa",
+    "bi thu dang uy cac xa phuong", "bi thu dang uy cac phuong xa",
+    "bi thu dang uy xa phuong", "bi thu dang uy phuong xa",
+    "ttdu cac xa phuong", "ttdu cac phuong xa",
+    "thuong truc dang uy cac xa phuong", "thuong truc dang uy cac phuong xa",
+}
+COMBINED_WHOLE_PROVINCE_SELECTORS = {
+    "dang uy ubnd cac xa phuong", "dang uy ubnd cac phuong xa",
+    "dang uy uy ban nhan dan cac xa phuong", "dang uy uy ban nhan dan cac phuong xa",
+    "bi thu dang uy chu tich ubnd cac xa phuong", "bi thu dang uy chu tich ubnd cac phuong xa",
+    "bi thu chu tich ubnd cac xa phuong", "bi thu chu tich ubnd cac phuong xa",
+}
+COMMUNE_ONLY_SELECTORS = {
+    "ubnd cac xa", "uy ban nhan dan cac xa",
+    "chu tich ubnd cac xa", "chu tich uy ban nhan dan cac xa",
+}
+WARD_ONLY_SELECTORS = {
+    "ubnd cac phuong", "uy ban nhan dan cac phuong",
+    "chu tich ubnd cac phuong", "chu tich uy ban nhan dan cac phuong",
 }
 LIST_HEADS = {
     "ubnd cac xa": "xa", "uy ban nhan dan cac xa": "xa", "ubnd xa": "xa", "uy ban nhan dan xa": "xa", "cac xa": "xa",
@@ -168,6 +186,8 @@ def _match_party_communes(tail, members, commune_type=None):
 
 
 def native_group(raw, registry):
+    if re.search(r"[a-zà-ỹ\)][1-9]$", unicodedata.normalize("NFC", raw).strip()):
+        return None
     terms = re.split(r"\s+(?:ngoại\s+trừ|trừ)\s+", raw, maxsplit=1, flags=re.I)
     selector = normalize(terms[0]).strip(".")
     if selector in PARTY_COMMUNE_SELECTORS:
@@ -178,7 +198,10 @@ def native_group(raw, registry):
             excluded = {r.recipient_id for r in _match_party_communes(terms[1], members)}
             return ([r for r in members if r.recipient_id not in excluded], None) if excluded else ([], None)
         return members, None
-    whole_province = selector in COMMUNE_SELECTORS or selector == "135 xa phuong"
+    combined_whole = selector in COMBINED_WHOLE_PROVINCE_SELECTORS
+    commune_only = selector in COMMUNE_ONLY_SELECTORS
+    ward_only = selector in WARD_ONLY_SELECTORS
+    whole_province = selector in COMMUNE_SELECTORS or selector == "135 xa phuong" or combined_whole or commune_only or ward_only
     if whole_province:
         selector = "135 xa phuong"
     groups = [g for g in registry.unit_groups if normalize(g["name"]) == selector]
@@ -198,6 +221,24 @@ def native_group(raw, registry):
         members.append(matches[0])
     selection = GroupSelection(group_id=group["id"], sphere=group["sphere"],
                                member_codes=[r.code for r in members], registry_version=registry.registry_version)
+    if combined_whole:
+        party_members = _party_commune_members(registry)
+        if not party_members:
+            return [], None
+        if len(terms) == 2:
+            excluded = {r.recipient_id for r in _communes(terms[1], members)} | {
+                r.recipient_id for r in _match_party_communes(terms[1], party_members)
+            }
+            all_members = [r for r in (members + party_members) if r.recipient_id not in excluded]
+            return (all_members, None) if excluded else ([], None)
+        return members + party_members, None
+    if commune_only or ward_only:
+        prefix_kind = "xa" if commune_only else "phuong"
+        filtered = [r for r in members if re.match(rf"^(?:ubnd )?{prefix_kind} ", normalize(r.name))]
+        if len(terms) == 2:
+            excluded = {r.recipient_id for r in _communes(terms[1], filtered, commune_type=prefix_kind)}
+            return ([r for r in filtered if r.recipient_id not in excluded], None) if excluded else ([], None)
+        return filtered, None
     if len(terms) == 2:
         if not whole_province:
             return [], None

@@ -28,13 +28,21 @@ BTCD_STAFF_EMAILS = (
 BTCD_UNIT_CODE = "H21.21.01"
 SO_NGOAI_VU_CODE = "H21.26"
 FOREIGN_SIGNAL_RE = re.compile(
-    r"AUSTRALIA|Hàn Quốc|Cộng hòa Pháp|Trung Quốc|Cộng hòa Nhân dân Trung Hoa|Bồ Đào Nha|Yours sincerely|Kwon Hee|Charles Darwin|Darwin|Sydney|AgTech|HanaTour|ĐSQ\s+Pháp|Đại sứ quán",
+    r"AUSTRALIA|Hàn Quốc|Đại Hàn Dân Quốc|Cộng hòa Pháp|Trung Quốc|Cộng hòa Nhân dân Trung Hoa|"
+    r"Bồ Đào Nha|Campuchia|CHDCND\s+Lào|Cộng hòa Dân chủ Nhân dân Lào|Hoa Kỳ|Nhật Bản|"
+    r"Singapore|Ấn Độ|Liên bang Đức|Malaysia|Úc\s+tại\s+Việt\s+Nam|Vương quốc|"
+    r"Tỉnh trưởng\s+tỉnh|Ủy ban Chính quyền\s+tỉnh|Ngài\s+[A-ZĐ]|"
+    r"Đại sứ(?:\s+Đặc mệnh|\s+đặc mệnh|\s+quán)?|Tổng\s+Lãnh\s+sự|Lãnh\s+sự\s+quán|"
+    r"Yours\s+sincerely|Dear\s+(?:Mr|Ms|Mrs|Dr|Prof|Sir|Madam|Excellency)|"
+    r"Kwon\s+Hee|Charles\s+Darwin|Darwin|Sydney|AgTech|HanaTour|Tevassur|ĐSQ\s+|Thân\s+gửi\s*[:：]",
     re.I,
 )
 COOPERATION_SIGNAL_RE = re.compile(
     r"ĐSQ|Đại sứ quán|Tổng Lãnh sự|Cộng hòa Pháp|HanaTour",
     re.I,
 )
+VPUB_INTERNAL_ROOM_EXPAND = {"nnmt": "NNMT", "xdct": "XDCT", "ktth": "KTTH", "kgvx": "KGVX", "nc": "NC"}
+VPUB_ROOM_HEAD_ALIASES = {"hc tc": "HCTC", "hctc": "HCTC", "tchc": "HCTC", "hcqt": "HCTC", "qt tv": "QTTV", "qttv": "QTTV"}
 # Explicit DFS parent->child expansion applies ONLY to these two VPUB leadership nodes.
 LEADERSHIP_PARENT_MAP = {
     "internal_269": "internal_269",
@@ -90,7 +98,7 @@ def _apply_ct_policy(mention, candidates, registry, ct_count, has_qualified_so_c
 
 
 _PURPOSE_SUFFIX_RE = re.compile(
-    r"\s*\((?:để\s+)?(?:b/c|báo\s+cáo|thay\s+(?:b/c|báo\s+cáo)|biết|thực\s+hiện|phối\s+hợp|p/h|t/h)\)\s*$",
+    r"\s*\((?:để\s+)?(?:b/c|báo\s+cáo|thay\s+(?:b/c|báo\s+cáo)|biết|thực\s+hiện|phối\s+hợp|p/h|t/h|tham\s+khảo)\)\s*$",
     re.I,
 )
 
@@ -103,9 +111,34 @@ def expand_lexical(raw):
     raw = re.sub(r"\bDA\b", "dự án", raw)
     raw = re.sub(r"Ủy\s+ban\s+nhân\s+dân", "UBND", raw, flags=re.I)
     expansions = [
-        (r"^PCT\b", "Phó Chủ tịch UBND tỉnh"), (r"^CT\s+UBND\s+tỉnh\b", "Chủ tịch UBND tỉnh"),
+        (r"^PCT\s*(?:TTr|TT|Thường\s+trực)\b\.?", "Phó Chủ tịch Thường trực UBND tỉnh"),
+        (r"^PCT\b\.?", "Phó Chủ tịch UBND tỉnh"), (r"^CT\s+UBND\s+tỉnh\b", "Chủ tịch UBND tỉnh"),
         (r"^CVP\b", "Chánh Văn phòng UBND tỉnh"), (r"^PCVP\b", "Phó Chánh Văn phòng"),
         (r"\bCty\b", "Công ty"),
+        (r"\b(?:CTCP|Công\s+ty\s+CP)\b", "Công ty Cổ phần"),
+        (r"\bBQLDA\b", "Ban QLDA"),
+        (r"\bBan\s+QL\b", "Ban Quản lý"),
+        (r"\bBQL\b", "Ban Quản lý"),
+        (r"\bQLKKT\b", "Quản lý Khu kinh tế"),
+        (r"\bTAND\b", "Tòa án nhân dân"),
+        (r"\bBVĐK\b", "Bệnh viện Đa khoa"),
+        (r"\bQLTT\b", "Quản lý thị trường"),
+        (r"CTGT\s*&\s*DD", "công trình Giao thông và Dân dụng"),
+        (r"\bGT\s*&\s*DD\b", "Giao thông và Dân dụng"),
+        (r"\bNN\s*&\s*PTNT\b", "Nông nghiệp và Phát triển nông thôn"),
+        (r"\bPTNT\b", "Phát triển nông thôn"),
+        (r"\bCTTL\b", "công trình thủy lợi"),
+        (r"\bĐĐBQH\b", "Đoàn ĐBQH"),
+        (r"\bĐoàn\s+đại\s+biểu\s+Quốc\s+hội\b", "Đoàn ĐBQH"),
+        (r"\bHội\s+đồng\s+nhân\s+dân\b", "HĐND"),
+        (r"\bTỉnh\s+đoàn\s+TNCS\s*HCM\b", "Tỉnh đoàn"),
+        (r"\bTW\b", "Trung ương"),
+        (r"^VP\s+", "Văn phòng "),
+        (r"\bMTTQ\s*VN\b", "Mặt trận Tổ quốc Việt Nam"),
+        (r"\bKST\s*-\s*CT\b", "Ký sinh trùng - Côn trùng"),
+        (r"\bKH\s+KTNN\b", "Khoa học Kỹ thuật Nông nghiệp"),
+        (r"\bKHXH\b", "Khoa học xã hội"),
+        (r"^Sở\s+KH\s*[&,. -]*\s*CN\b", "Sở Khoa học và Công nghệ"),
         (r"^Sở\s+VH\s*[,.-]?\s*TT\s*[&,. -]*\s*DL\b", "Sở Văn hóa Thể thao và Du lịch"),
         (r"^Sở\s+VHTTDL\b", "Sở Văn hóa Thể thao và Du lịch"),
         (r"^Sở\s+NN\s*[&,. -]*\s*MT\b", "Sở Nông nghiệp và Môi trường"),
@@ -120,6 +153,7 @@ def expand_lexical(raw):
     ]
     for pattern, full in expansions:
         raw = re.sub(pattern, full, raw, flags=re.I)
+    raw = re.sub(r"\s+", " ", raw)
     # PCT UBND tỉnh must not produce duplicated jurisdiction text.
     return re.sub(r"(UBND tỉnh)\s+UBND tỉnh", r"\1", raw, flags=re.I).strip(" ;:-")
 
@@ -146,7 +180,12 @@ def _btcd_policy_candidates(raw, metadata, registry):
     if cleaned in {"btcd", "ban tiep cong dan", "ban tiep cong dan tinh", "ban tiep cong dan tinh gia lai", "ban tcd", "ban tcd tinh"}:
         units = [r for r in registry.exact_code(BTCD_UNIT_CODE) if r.sphere == "int_province_comm"]
         if units:
-            return units, "vpub_btcd_unit"
+            out = list(units)
+            for email in ("canhvm@vpub.gialai.gov.vn", "thinhrcy@vpub.gialai.gov.vn"):
+                matches = [r for r in registry.exact_code(email) if r.sphere == "internal" and r.recipient_type == "INTERNAL_PERSON"]
+                if len(matches) == 1:
+                    out.append(matches[0])
+            return out, "vpub_btcd_unit"
     return None
 
 
@@ -156,7 +195,7 @@ def _signed_by(extraction, full_name):
         text = unicodedata.normalize("NFC", page.get("text", ""))
         if not text:
             continue
-        if pattern.search(text[-400:]) and not re.search(r"\b(?:KT|TL|TUQ)\.\s*CHỦ\s*TỊCH", text[-1000:], re.I):
+        if pattern.search(text[-1000:]) and not re.search(r"\b(?:KT|TL|TUQ)\.\s*CHỦ\s*TỊCH", text[-1000:], re.I):
             return True
     return False
 
@@ -282,6 +321,38 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             candidates, method = service_center, "explicit_vpub_service_center"
             if not candidates:
                 reason = "publication_policy_identity_unverified"
+        elif getattr(registry, "tenant_id", None) == "vpub" and (
+            (all(e.section == "luu" for e in mention.evidence) and normalize(raw) in (VPUB_INTERNAL_ROOM_EXPAND.keys() | {"tchc", "hcqt"}))
+            or normalize(mention.qualifier) == "phong"
+            or re.match(r"^phong\s+(?:nnmt|xdct|ktth|kgvx|nc|hctc|hc tc|tchc|hcqt|qttv|qt tv)$", normalize(raw))
+        ):
+            room_norm = normalize(re.sub(r"^phòng\s+", "", raw, flags=re.I))
+            if room_norm in VPUB_INTERNAL_ROOM_EXPAND:
+                dept_nodes = [
+                    r for r in registry.internal_node_candidates(VPUB_INTERNAL_ROOM_EXPAND[room_norm])
+                    if r.recipient_type == "INTERNAL_DEPT"
+                ]
+                expanded_room = []
+                for dept in dept_nodes:
+                    m_ids = getattr(registry, "recipient_expansions", {}).get(dept.recipient_id, [])
+                    expanded_room.extend(registry.by_id[mid] for mid in m_ids if mid in registry.by_id)
+                if expanded_room:
+                    candidates, method = expanded_room, "vpub_internal_room"
+                else:
+                    reason = "missing_group_membership"
+            elif room_norm in VPUB_ROOM_HEAD_ALIASES:
+                head_mention = mention.model_copy(
+                    update={"raw": VPUB_ROOM_HEAD_ALIASES[room_norm], "qualifier": None, "evidence": [mention.evidence[0].model_copy(update={"section": "luu"})]},
+                    deep=True,
+                )
+                head_learned = learned_alias(registry, VPUB_ROOM_HEAD_ALIASES[room_norm], metadata, head_mention)
+                if head_learned and head_learned.get("member_ids"):
+                    candidates = [registry.by_id[rid] for rid in head_learned["member_ids"] if rid in registry.by_id]
+                    method = "verified_sheet_alias"
+                else:
+                    reason = "not_in_registry"
+            else:
+                reason = "not_in_registry"
         elif pending and pending.get("verification_status") != "verified":
             reason = pending.get("pending_reason", "unverified_business_alias")
             conflicting = {}
@@ -320,6 +391,12 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             elif re.fullmatch(r"[A-Za-z]{1,3}\d{1,3}", raw):
                 candidates = registry.staff_code(raw)
                 method = "current_staff_code"
+            elif mention.qualifier == "UBND xã/phường":
+                scope_name = mention.organization_scope or metadata.issuer or "Gia Lai"
+                c_xa = registry.local_unit_name(f"UBND xã {raw}", scope_name) or registry.exact_name(f"UBND xã {raw}")
+                c_phuong = registry.local_unit_name(f"UBND phường {raw}", scope_name) or registry.exact_name(f"UBND phường {raw}")
+                candidates = list({r.recipient_id: r for r in (c_xa + c_phuong)}.values())
+                method = "exact_local_unit"
             else:
                 candidates = registry.exact_code(query)
                 method = "exact_code"
@@ -372,6 +449,52 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                     if not candidates and role:
                         candidates=registry.short_name(name,role)
                         method="exact_short_name_with_role"
+                if not candidates:
+                    # Handle "Ban Quản lý Vườn quốc gia X" and "Parent (Sub)" without failing when Sub is routing-only.
+                    if re.match(r"^Ban\s+Quản\s+lý\s+Vườn\s+quốc\s+gia\b", query, re.I):
+                        short_vqg = re.sub(r"^Ban\s+Quản\s+lý\s+", "", query, flags=re.I).strip()
+                        candidates = registry.local_unit_name(short_vqg, metadata.issuer or "Gia Lai") or registry.exact_name(short_vqg)
+                        if candidates:
+                            method = "exact_local_unit"
+                    m_paren = None if candidates else re.match(r"^(?P<parent>.+?)\s*\((?P<sub>[^)]+)\)\s*$", query)
+                    if m_paren:
+                        parent_q = expand_lexical(m_paren.group("parent").strip())
+                        sub_q = expand_lexical(re.sub(r"^(?:qua|thông\s+qua)\s+", "", m_paren.group("sub").strip(), flags=re.I))
+                        p_learned = registry.alias(parent_q, metadata)
+                        if p_learned and p_learned.get("verification_status") == "verified" and p_learned.get("canonical_name"):
+                            parent_q = expand_lexical(p_learned["canonical_name"])
+                        p_cands = (
+                            (registry.local_unit_name(parent_q, metadata.issuer or "Gia Lai") if is_gl_context else [])
+                            or registry.exact_name(parent_q)
+                        )
+                        s_cands = []
+                        if sub_q and len(sub_q) >= 3:
+                            s_cands = (
+                                (registry.local_unit_name(sub_q, metadata.issuer or "Gia Lai") if is_gl_context else [])
+                                or registry.exact_name(sub_q)
+                                or registry.exact_name(f"{sub_q} - {parent_q}")
+                            )
+                            if not s_cands:
+                                sub_learned = learned_alias(registry, sub_q, metadata, mention)
+                                if sub_learned and sub_learned.get("member_ids") and sub_learned.get("verification_status") == "verified":
+                                    s_cands = [registry.by_id[rid] for rid in sub_learned["member_ids"] if rid in registry.by_id]
+                        def _collapse_same_identity(items):
+                            if len(items) == 1:
+                                return items
+                            if len(items) > 1:
+                                names = {normalize(c.name) for c in items}
+                                spheres = {c.sphere for c in items}
+                                types = {c.recipient_type for c in items}
+                                if len(names) == 1 and len(spheres) == 1 and len(types) == 1 and types != {"INTERNAL_PERSON"}:
+                                    return [min(items, key=lambda c: (len(c.code), c.recipient_id))]
+                            return []
+
+                        merged_ps = {}
+                        for item in _collapse_same_identity(p_cands) + _collapse_same_identity(s_cands):
+                            merged_ps[item.recipient_id] = item
+                        if merged_ps:
+                            candidates = list(merged_ps.values())
+                            method = "parent_and_sub_unit"
             if mention.organization_scope:
                 candidates = [r for r in candidates if r.recipient_type != "INTERNAL_PERSON"
                               or normalize(mention.organization_scope) in normalize(r.parent_name + " " + r.name)
@@ -384,7 +507,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                         or item.code.startswith(("H21", "A21", "K21")))
             candidates = [r for r in candidates if within_jurisdiction(r)]
 
-            if len(candidates) > 1:
+            if len(candidates) > 1 and method != "parent_and_sub_unit":
                 names = {normalize(c.name) for c in candidates}
                 spheres = {c.sphere for c in candidates}
                 types = {c.recipient_type for c in candidates}
@@ -454,7 +577,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
         )
         has_kinh_gui = (
             any(e.section == "kinh_gui" for m in extraction.mentions for e in m.evidence)
-            or bool(re.search(r"K\s*í\s*n\s*h\s+g\s*[ửở]\s*i\s*[:：]?", all_text, re.I))
+            or bool(re.search(r"(?:K\s*í\s*n\s*h|Thân)\s+g\s*[ửở]\s*i\s*[:：]?", all_text, re.I))
         )
         is_foreign_letter = bool(extraction.pages) and not has_noi_nhan and has_kinh_gui and bool(FOREIGN_SIGNAL_RE.search(all_text))
         is_coop_doc = bool(extraction.pages) and has_noi_nhan and bool(COOPERATION_SIGNAL_RE.search(all_text))
@@ -465,6 +588,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             _add_unit_by_code(chosen, registry, SO_NGOAI_VU_CODE, "int_province_comm", "vpub_foreign_letter_default")
             _add_internal_by_email(chosen, registry, "hoaitc@vpub.gialai.gov.vn", "vpub_foreign_letter_default")
             _add_internal_by_email(chosen, registry, "hangnt@vpub.gialai.gov.vn", "vpub_foreign_letter_default")
+            _add_internal_by_email(chosen, registry, "lichntt@vpub.gialai.gov.vn", "vpub_foreign_letter_default")
             if signed_pat:
                 _add_internal_by_email(chosen, registry, "tuanpa@vpub.gialai.gov.vn", "vpub_foreign_letter_default")
             elif _signed_by(extraction, "Nguyễn Hữu Quế"):
