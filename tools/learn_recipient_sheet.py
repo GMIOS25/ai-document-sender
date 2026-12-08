@@ -96,6 +96,13 @@ def compile_learning(rows, registry):
             reason = 'staff_code_uses_current_directory'
         elif normalize(raw) in {'nhu tren', 'nhu kinh gui', 'vt'} or re.match(r'^(?:Như\s+(?:trên|Điều|Mục)|Lưu\b)', raw, re.I):
             reason = 'reference_requires_document_context'
+        elif (':' in raw and re.search(r'[,;]|\bvà\b', raw.split(':', 1)[1], re.I)
+              and len([t for t in row['target'].split(';') if t.strip()]) > 1):
+            reason = 'composite_enumeration_uses_parser'
+        elif re.search(r'(?:PCVP|PVP)\s*\((?:TH|XD|NN|QT|VX)(?:\s*,\s*(?:TH|XD|NN|QT|VX))+\)', raw, re.I):
+            reason = 'composite_enumeration_uses_parser'
+        elif re.match(r'^(?:ubnd\s+cac\s+xa\s+phuong.*(?:lien\s+quan|danh\s+sach\s+kem\s+theo)|.*duoc\s+kiem\s+toan.*danh\s+sach)', normalize(raw), re.I):
+            reason = 'context_dependent_selector_requires_review'
         if reason:
             skipped.append({**row, 'status': reason})
             continue

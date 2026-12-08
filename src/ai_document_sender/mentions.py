@@ -290,14 +290,73 @@ def _split_recipient(entry, page, section, scope):
     if re.search(r"\b(?:mục|điều|khoản|điểm)\s+(?:\d+|[ivxlcdm]+\b|[a-zđ]\b)", entry, re.I):
         return [make_mention(entry, "reference", page, section, references=[entry], organization_scope=scope)]
 
+    entry_core = re.sub(
+        r"\s*\((?:để\s+)?(?:b/c|báo\s+cáo|thay\s+(?:b/c|báo\s+cáo)|biết|thực\s+hiện|phối\s+hợp|p/h|t/h|tham\s+khảo)\)\s*$",
+        "",
+        entry,
+        flags=re.I,
+    ).strip()
+
+    cvp_colon = re.match(
+        r"^(?:(?:Đ/c|Đồng\s+chí)\s+)?(?:CVP|Chánh\s+Văn\s+phòng)\s*,\s*(?:các\s+)?(?P<role>PVP|PCVP)\s*:\s*(?P<tail>.+)$",
+        entry_core,
+        re.I,
+    )
+    if cvp_colon:
+        code_tokens = [t.strip(" .;") for t in re.split(r"[;,]+|\s+và\s+", cvp_colon.group("tail"), flags=re.I) if t.strip(" .;")]
+        if code_tokens and all(re.fullmatch(r"(?:TH|XD|NN|QT|VX|KTTH|XDCT|NNMT|KGVX|NC)", t, re.I) for t in code_tokens):
+            role_prefix = cvp_colon.group("role").upper()
+            return [
+                make_mention("CVP", "role", page, section, entry, references=[entry], organization_scope=scope),
+                *[
+                    make_mention(f"{role_prefix}{tok.upper()}", "role", page, section, entry, references=[entry], organization_scope=scope)
+                    for tok in code_tokens
+                ],
+            ]
+
+    paren_portfolio = re.match(
+        r"^(?:(?:Đ/c|Đồng\s+chí)\s+)?(?:CVP|Chánh\s+Văn\s+phòng)\s*(?:,|và)\s*(?:các\s+)?(?:PCVP|PVP)\s*\((?P<codes>[^)]+)\)$",
+        entry_core,
+        re.I,
+    )
+    if paren_portfolio:
+        code_tokens = [t.strip(" .;") for t in re.split(r"[;,/\s]+", paren_portfolio.group("codes")) if t.strip(" .;")]
+        if len(code_tokens) >= 2 and all(re.fullmatch(r"(?:TH|XD|NN|QT|VX|KTTH|XDCT|NNMT|KGVX|NC)", t, re.I) for t in code_tokens):
+            return [
+                make_mention("CVP", "role", page, section, entry, references=[entry], organization_scope=scope),
+                *[
+                    make_mention(f"PVP{tok.upper()}", "role", page, section, entry, references=[entry], organization_scope=scope)
+                    for tok in code_tokens
+                ],
+            ]
+
+    cvp_inline_pvp = re.match(
+        r"^(?:(?:Đ/c|Đồng\s+chí)\s+)?(?:CVP|Chánh\s+Văn\s+phòng)\s*(?:,|;|và)\s*(?:các\s+)?(?P<right>(?:PCVP|PVP)\s*[- ]?\s*(?:TH|XD|NN|QT|VX)\b.*)$",
+        entry_core,
+        re.I,
+    )
+    if cvp_inline_pvp:
+        right_tokens = [t.strip(" .;") for t in re.split(r"[;,]+|\s+và\s+", cvp_inline_pvp.group("right"), flags=re.I) if t.strip(" .;")]
+        if right_tokens and all(re.fullmatch(r"(?:PCVP|PVP)\s*[- ]?\s*(?:TH|XD|NN|QT|VX)", t, re.I) for t in right_tokens):
+            return [
+                make_mention("CVP", "role", page, section, entry, references=[entry], organization_scope=scope),
+                *[
+                    make_mention(tok, "role", page, section, entry, references=[entry], organization_scope=scope)
+                    for tok in right_tokens
+                ],
+            ]
+
     # Expand explicit enumerations but retain the parent phrase as evidence/context.
     batch = re.match(
         r"^(Các\s+Ban\s+QLDA|Các\s+Bộ|Các\s+Công\s+ty"
         r"|Các\s+tổ\s+chức\s+(?:chính\s+trị\s*[-–]\s*xã\s+hội|CT-XH)(?:\s+tỉnh)?"
-        r"|Các\s+[Pp]hòng|Các\s+[Ss]ở(?:\s*,\s*(?:ban\s*,\s*)?ngành)?|[Ss]ở"
+        r"|Các\s+(?:VP|Văn\s+phòng)|Văn\s+phòng"
+        r"|Các\s+cơ\s+quan(?:\s*,\s*đơn\s+vị)?|Các\s+đơn\s+vị"
+        r"|(?:Các\s+)?PCT"
+        r"|Các\s+[Pp]hòng|Các\s+[Ss]ở(?:\s*,\s*(?:ban\s*,\s*)?ngành)?|[Ss]ở|Các"
         r"|Đảng\s+ủy\s+(?:các\s+)?(?:xã\s*,\s*phường|phường\s*,\s*xã|xã|phường)"
         r"|(?:UBND|Ủy\s+ban\s+nhân\s+dân)\s+(?:các\s+)?(?:xã\s*,\s*phường|phường\s*,\s*xã|xã|phường))\s*:\s*(.+)$",
-        entry,
+        entry_core,
         re.I,
     )
     if batch:
@@ -308,11 +367,15 @@ def _split_recipient(entry, page, section, scope):
             qualifier = "Bộ"
         elif re.fullmatch(r"các\s+công\s+ty", prefix):
             qualifier = "Công ty"
-        elif "tổ chức" in prefix:
+        elif "tổ chức" in prefix or "cơ quan" in prefix or "đơn vị" in prefix:
             qualifier = None
+        elif re.fullmatch(r"(?:các\s+)?(?:vp|văn\s+phòng)", prefix):
+            qualifier = "Văn phòng"
+        elif re.fullmatch(r"(?:các\s+)?pct", prefix):
+            qualifier = "PCT"
         elif "phòng" in prefix and "phường" not in prefix:
             qualifier = "Phòng"
-        elif "sở" in prefix:
+        elif "sở" in prefix or re.fullmatch(r"các", prefix):
             qualifier = "Sở"
         elif "đảng ủy" in prefix:
             qualifier = "Đảng ủy xã/phường" if ("xã" in prefix and "phường" in prefix) else ("Đảng ủy xã" if "xã" in prefix else "Đảng ủy phường")
@@ -339,10 +402,20 @@ def _split_recipient(entry, page, section, scope):
             splitter = r"[;,]\s*|\s+và\s+"
         else:
             splitter = r"[;,]\s*"
-        for token in re.split(splitter, values, flags=re.I):
-            token = token.replace("\x00", ",").strip()
-            if not token:
-                continue
+        tokens_raw = [t.replace("\x00", ",").strip() for t in re.split(splitter, values, flags=re.I) if t.replace("\x00", ",").strip()]
+        # Standalone "Các:" only expands as Sở when every token looks like a department or known unit.
+        if re.fullmatch(r"các", prefix) and not all(
+            re.match(
+                r"^(?:Sở\s+)?(?:CT|NNMT|NN&MT|XD|TC|KHCN|KH&CN|KHCT|VHTTDL|GDĐT|GD&ĐT|GG&ĐT|DTTG|DT&TG|TP|NV|YT|NgV|TT|"
+                r"Nông nghiệp và Môi trường|Nông nghiệp và Phát triển nông thôn|Tài chính|Xây dựng|Công Thương|Nội vụ|Tư pháp|Y tế|"
+                r"Giáo dục và Đào tạo|Khoa học và Công nghệ|Văn hóa\s*[-,]?\s*Thể thao và Du lịch|Dân tộc và Tôn giáo|Ngoại vụ|Thanh tra)$",
+                t,
+                re.I,
+            )
+            for t in tokens_raw
+        ):
+            tokens_raw = []
+        for token in tokens_raw:
             item_qualifier = qualifier
             if qualifier and qualifier.startswith(("UBND ", "Đảng ủy ")):
                 is_party = qualifier.startswith("Đảng ủy ")
@@ -358,9 +431,13 @@ def _split_recipient(entry, page, section, scope):
                 token = re.sub(r"^Bộ\s+", "", token, flags=re.I).strip()
             elif qualifier == "Công ty":
                 token = re.sub(r"^Công\s+ty\s+", "", token, flags=re.I).strip()
+            elif qualifier == "Văn phòng":
+                token = re.sub(r"^(?:Văn\s+phòng|VP)\s+", "", token, flags=re.I).strip()
             if token:
-                output.append(make_mention(token, "unit", page, section, entry, references=[entry], qualifier=item_qualifier, organization_scope=scope))
-        return output
+                m_kind = "person" if item_qualifier == "PCT" else "unit"
+                output.append(make_mention(token, m_kind, page, section, entry, references=[entry], qualifier=item_qualifier, organization_scope=scope))
+        if output:
+            return output
 
     # Colonless "Các Sở A, B, C" department enumeration.
     so_list = re.match(r"^(?:Các\s+)?[Ss]ở\s+(?P<tail>.+)$", entry)
@@ -371,7 +448,7 @@ def _split_recipient(entry, page, section, scope):
             so_token_ok = re.compile(
                 r"^(?:Sở\s+)?(?:CT|NNMT|NN&MT|XD|TC|KHCN|KH&CN|KHCT|VHTTDL|GDĐT|GD&ĐT|GG&ĐT|DTTG|DT&TG|TP|NV|YT|NgV|TT|"
                 r"Nông nghiệp và Môi trường|Nông nghiệp và Phát triển nông thôn|Tài chính|Xây dựng|Công Thương|Nội vụ|Tư pháp|Y tế|"
-                r"Giáo dục và Đào tạo|Khoa học và Công nghệ|Văn hóa,\s*Thể thao và Du lịch|Văn hóa Thể thao và Du lịch|"
+                r"Giáo dục và Đào tạo|Khoa học và Công nghệ|Văn hóa\s*[-,]?\s*Thể thao và Du lịch|"
                 r"Dân tộc và Tôn giáo|Ngoại vụ|Thanh tra)$",
                 re.I,
             )
@@ -441,6 +518,7 @@ def _split_recipient(entry, page, section, scope):
         explicit_unit_head = re.compile(
             r"^(?:Sở|Hội|Tỉnh\s+đoàn|UBMTTQ|Ủy\s+ban\s+(?:MTTQ|Kiểm\s+tra|nhân\s+dân)|"
             r"Thường\s+trực|TT\s+(?:Tỉnh\s+ủy|HĐND)|Bộ(?!\s+phận)|Ban\s+(?:Tổ|Tuyên|Nội|Dân|Thường|Chỉ|QLDA)|"
+            r"BCH\s+QS|Ban\s+Chỉ\s+huy|Thuế|Bảo\s+hiểm|Chi\s+nhánh|Ngân\s+hàng|Kho\s+bạc|Cơ\s+quan|"
             r"Trung\s+tâm|Chi\s+cục|Công\s+an|Bộ\s+Chỉ\s+huy|Văn\s+phòng|VP\s+|Thanh\s+tra|Liên\s+đoàn)\b",
             re.I,
         )
@@ -491,8 +569,8 @@ def _split_recipient(entry, page, section, scope):
         if len(top_parts) > 1:
             return [make_mention(token, "role", page, section, entry, organization_scope=scope) for token in top_parts]
 
-    if re.match(r"^(?:CT|Chủ\s+tịch)\s+và\s+(?:PCT|Phó\s+Chủ\s+tịch)\b", entry, re.I) and not GROUP.search(entry):
-        first, second = re.split(r"\s+và\s+", entry, maxsplit=1, flags=re.I)
+    if re.match(r"^(?:(?:Đ/c|Đồng\s+chí)\s+)?(?:CT|Chủ\s+tịch)\s*(?:và|;)\s*(?:PCT(?:TT|TTr)?|Phó\s+Chủ\s+tịch)\b", entry_core, re.I) and not GROUP.search(entry_core):
+        first, second = re.split(r"\s*(?:và|;)\s*", entry_core, maxsplit=1, flags=re.I)
         return [
             make_mention(first, "role", page, section, entry, organization_scope=scope),
             make_mention(second, "role", page, section, entry, organization_scope=scope),

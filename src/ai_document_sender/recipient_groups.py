@@ -44,6 +44,12 @@ LIST_HEADS = {
     "ubnd cac xa": "xa", "uy ban nhan dan cac xa": "xa", "ubnd xa": "xa", "uy ban nhan dan xa": "xa", "cac xa": "xa",
     "ubnd cac phuong": "phuong", "uy ban nhan dan cac phuong": "phuong", "ubnd phuong": "phuong", "uy ban nhan dan phuong": "phuong", "cac phuong": "phuong",
 }
+PARTY_LIST_HEADS = {
+    "dang uy cac xa": "xa", "dang uy xa": "xa",
+    "dang uy cac phuong": "phuong", "dang uy phuong": "phuong",
+    "bi thu dang uy cac xa": "xa", "bi thu dang uy xa": "xa",
+    "bi thu dang uy cac phuong": "phuong", "bi thu dang uy phuong": "phuong",
+}
 COMBINED_PARTY_LIST_HEADS = {
     "dang uy ubnd cac xa phuong": None, "dang uy ubnd cac phuong xa": None,
     "dang uy ubnd cac xa": "xa", "dang uy ubnd cac phuong": "phuong",
@@ -60,6 +66,11 @@ COLONLESS_LIST_PREFIX = re.compile(
     r"(?:xã\s*,?\s*phường|phường\s*,?\s*xã|xã|phường))\s+(?P<tail>.+)$",
     re.I,
 )
+PARTY_COLONLESS_PREFIX = re.compile(
+    r"^\s*(?P<head>(?:(?:Toàn\s+bộ|Tất\s+cả)\s+)?(?:Bí\s+thư\s+)?Đảng\s+ủy\s+(?:các\s+)?"
+    r"(?:xã\s*,?\s*phường|phường\s*,?\s*xã|xã|phường))\s+(?P<tail>.+)$",
+    re.I,
+)
 COMBINED_COLONLESS_PREFIX = re.compile(
     r"^\s*(?P<head>(?:Đảng\s+ủy|Bí\s+thư(?:\s+Đảng\s+ủy)?)\s*,\s*(?:Chủ\s+tịch\s+)?(?:Ủy\s+ban\s+nhân\s+dân|UBND)\s+"
     r"(?:(?:các\s+)?(?:xã\s*,?\s*phường|phường\s*,?\s*xã|xã|phường)))\s+(?P<tail>.+)$",
@@ -69,7 +80,7 @@ COMBINED_COLONLESS_PREFIX = re.compile(
 
 def _combined_communes(tail, registry, commune_type=None):
     ubnd = _communes(tail, registry.by_id.values(), commune_type)
-    party = _match_party_communes(tail, _party_commune_members(registry), commune_type)
+    party = _match_party_communes(tail, _all_party_commune_units(registry), commune_type)
     if not ubnd or not party:
         return []
     merged = {r.recipient_id: r for r in ubnd + party}
@@ -88,6 +99,8 @@ def local_commune_list(raw, registry):
     if sep:
         if selector in COMBINED_PARTY_LIST_HEADS:
             return _combined_communes(tail, registry, COMBINED_PARTY_LIST_HEADS[selector])
+        if selector in PARTY_COMMUNE_SELECTORS or selector in PARTY_LIST_HEADS:
+            return _match_party_communes(tail, _all_party_commune_units(registry), PARTY_LIST_HEADS.get(selector))
         if selector not in COMMUNE_SELECTORS and selector not in LIST_HEADS:
             return None
         return _communes(tail, registry.by_id.values(), LIST_HEADS.get(selector))
@@ -100,6 +113,18 @@ def local_commune_list(raw, registry):
         if norm_head in COMBINED_PARTY_LIST_HEADS:
             matched = _combined_communes(tail_clean, registry, COMBINED_PARTY_LIST_HEADS[norm_head])
             return matched or None
+    party_match = PARTY_COLONLESS_PREFIX.match(cleaned)
+    if party_match:
+        tail_clean = party_match.group("tail").strip()
+        if re.match(r"^(?:(?:ngoại\s+)?trừ|ven\s+biển|liên\s+quan|có\s+liên\s+quan|\d)\b", tail_clean, re.I):
+            return None
+        norm_head = normalize(party_match.group("head"))
+        if norm_head in PARTY_COMMUNE_SELECTORS or norm_head in PARTY_LIST_HEADS:
+            if "cac" in norm_head.split() or re.search(r"[,;]|\bvà\b", tail_clean, re.I):
+                matched = _match_party_communes(
+                    tail_clean, _all_party_commune_units(registry), PARTY_LIST_HEADS.get(norm_head)
+                )
+                return matched or None
     match = COLONLESS_LIST_PREFIX.match(cleaned)
     if not match:
         return None
@@ -161,16 +186,21 @@ def _communes(tail, recipients, commune_type=None):
     return _lookup_commune_tokens(tail, candidates, r"^ubnd\s+")
 
 
-def _party_commune_members(registry):
+def _all_party_commune_units(registry):
     members = [
         r for r in registry.by_id.values()
         if r.sphere == "ext_province_comm"
         and re.fullmatch(r"A21\.\d+", r.code)
         and re.match(r"^dang uy (?:xa|phuong)\b", normalize(r.name))
     ]
+    return sorted(members, key=lambda r: tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", r.code)))
+
+
+def _party_commune_members(registry):
+    members = _all_party_commune_units(registry)
     if len(members) != 135:
         return []
-    return sorted(members, key=lambda r: tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", r.code)))
+    return members
 
 
 def _match_party_communes(tail, members, commune_type=None):

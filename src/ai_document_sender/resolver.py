@@ -2,13 +2,30 @@
 import re
 import unicodedata
 from time import perf_counter
-from .contracts import GroupSelection, OutgoingResult, Unresolved, Excluded
+from .contracts import Extraction, GroupSelection, OutgoingResult, Unresolved, Excluded
 from .registry import normalize, words, department_context
 from .publication import apply_publication_policy, explicit_service_center
-from .recipient_groups import conflicting_group_scope, local_commune_list, native_group
+from .recipient_groups import (
+    _all_party_commune_units,
+    _match_party_communes,
+    conflicting_group_scope,
+    local_commune_list,
+    native_group,
+)
 
 
 VERSION = "recipient-reviewed-sheet-aliases-v6"
+STRICT_ENTITY_QUALIFIERS = {
+    "dang uy xa phuong",
+    "dang uy xa",
+    "dang uy phuong",
+    "ubnd xa phuong",
+    "ubnd xa",
+    "ubnd phuong",
+    "bo",
+    "phong",
+    "van phong",
+}
 VPUB_DEPARTMENT_HEADS = {
     "KTTH": "phuongld@vpub.gialai.gov.vn",
     "NNMT": "canhvv@vpub.gialai.gov.vn",
@@ -120,6 +137,8 @@ def expand_lexical(raw):
         (r"\bBan\s+QL\b", "Ban Quản lý"),
         (r"\bBQL\b", "Ban Quản lý"),
         (r"\bQLKKT\b", "Quản lý Khu kinh tế"),
+        (r"\bBCH\s*QS\b", "Bộ Chỉ huy Quân sự"),
+        (r"\bBĐBP\b", "Bộ đội Biên phòng"),
         (r"\bTAND\b", "Tòa án nhân dân"),
         (r"\bBVĐK\b", "Bệnh viện Đa khoa"),
         (r"\bQLTT\b", "Quản lý thị trường"),
@@ -212,7 +231,43 @@ def _add_unit_by_code(chosen, registry, code, sphere, method):
         chosen[matches[0].recipient_id] = matches[0].model_copy(update={"match_method": method}, deep=True)
 
 
-async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256, provider=None):
+async def _try_decompose_mention(mention, raw, registry, metadata, extraction, job_id, input_sha256):
+    from .mentions import _split_recipient
+
+    page = mention.evidence[0].page if mention.evidence else 1
+    section = mention.evidence[0].section if mention.evidence else "noi_nhan"
+    scope = mention.organization_scope or metadata.issuer
+    parts = _split_recipient(raw, page, section, scope)
+    if not parts:
+        return None
+    if (
+        len(parts) == 1
+        and normalize(parts[0].raw) == normalize(raw)
+        and normalize(parts[0].qualifier) == normalize(mention.qualifier)
+    ):
+        return None
+    for part in parts:
+        if mention.evidence:
+            part.evidence = [e.model_copy(deep=True) for e in mention.evidence]
+        if mention.references:
+            part.references = list(dict.fromkeys(list(mention.references) + list(part.references)))
+    sub_res = await resolve_mentions(
+        Extraction(status="complete", mentions=parts, pages=[], audit=extraction.audit),
+        registry,
+        metadata,
+        job_id,
+        input_sha256,
+        provider=None,
+        _allow_decompose=False,
+        _subcall=True,
+    )
+    if sub_res.unresolved or not (sub_res.people or sub_res.units):
+        return None
+    merged = {r.recipient_id: r for r in (sub_res.people + sub_res.units)}
+    return list(merged.values())
+
+
+async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256, provider=None, *, _allow_decompose=True, _subcall=False):
     started = perf_counter()
     department, department_source = department_context(metadata)
     metadata = metadata.model_copy(update={"department_code": department})
@@ -236,13 +291,14 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             combined = mention.qualifier + " " + raw
         is_gl_context = bool("gia lai" in normalize(metadata.issuer) if metadata.issuer else getattr(registry, "tenant_id", "") == "vpub")
         from .learning import learned_alias
+        allow_bare_fallback = normalize(mention.qualifier) not in STRICT_ENTITY_QUALIFIERS
         if combined != raw:
             learned = (
                 learned_alias(registry, combined, metadata, mention)
                 or learned_alias(registry, raw, metadata, mention, require_qualifier=True)
             )
             pending = learned or registry.alias(combined, metadata)
-            if pending is None and not (
+            if pending is None and allow_bare_fallback and not (
                 is_gl_context and (registry.local_unit_name(combined, metadata.issuer or "Gia Lai") or registry.exact_name(combined))
             ):
                 learned = learned_alias(registry, raw, metadata, mention)
@@ -259,7 +315,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                     or learned_alias(registry, stripped_raw, metadata, mention, require_qualifier=True)
                 )
                 pending = learned or registry.alias(stripped_combined, metadata)
-                if pending is None and not (
+                if pending is None and allow_bare_fallback and not (
                     is_gl_context and (registry.local_unit_name(stripped_combined, metadata.issuer or "Gia Lai") or registry.exact_name(stripped_combined))
                 ):
                     learned = learned_alias(registry, stripped_raw, metadata, mention)
@@ -379,6 +435,20 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             members = registry.group_members(combined)
             if members:
                 candidates, method = members, "verified_group_membership"
+            elif (
+                _allow_decompose
+                and group is None
+                and mention.kind != "reference"
+                and mention.qualifier is None
+                and not all(e.section == "luu" for e in mention.evidence)
+            ):
+                decomposed = await _try_decompose_mention(
+                    mention, raw, registry, metadata, extraction, job_id, input_sha256
+                )
+                if decomposed:
+                    candidates, method = decomposed, "decomposed_composite"
+                else:
+                    reason = "missing_group_membership"
             else:
                 reason = "missing_group_membership"
         else:
@@ -396,6 +466,27 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                 c_xa = registry.local_unit_name(f"UBND xã {raw}", scope_name) or registry.exact_name(f"UBND xã {raw}")
                 c_phuong = registry.local_unit_name(f"UBND phường {raw}", scope_name) or registry.exact_name(f"UBND phường {raw}")
                 candidates = list({r.recipient_id: r for r in (c_xa + c_phuong)}.values())
+                method = "exact_local_unit"
+            elif mention.qualifier in {"Đảng ủy xã/phường", "Đảng ủy xã", "Đảng ủy phường"}:
+                scope_name = mention.organization_scope or metadata.issuer or "Gia Lai"
+                matched = []
+                if mention.qualifier in {"Đảng ủy xã/phường", "Đảng ủy xã"}:
+                    matched.extend(
+                        registry.local_unit_name(f"Đảng ủy xã {raw}", scope_name)
+                        or registry.exact_name(f"Đảng ủy xã {raw}")
+                    )
+                if mention.qualifier in {"Đảng ủy xã/phường", "Đảng ủy phường"}:
+                    matched.extend(
+                        registry.local_unit_name(f"Đảng ủy phường {raw}", scope_name)
+                        or registry.exact_name(f"Đảng ủy phường {raw}")
+                    )
+                if not matched:
+                    commune_type = (
+                        "xa" if mention.qualifier == "Đảng ủy xã"
+                        else ("phuong" if mention.qualifier == "Đảng ủy phường" else None)
+                    )
+                    matched = _match_party_communes(raw, _all_party_commune_units(registry), commune_type)
+                candidates = list({r.recipient_id: r for r in matched}.values())
                 method = "exact_local_unit"
             else:
                 candidates = registry.exact_code(query)
@@ -518,6 +609,19 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                     reason = "ambiguous_role"
                 else:
                     reason = "ambiguous_registry_identity"
+            if (
+                _allow_decompose
+                and not candidates
+                and (not reason or (reason == "missing_group_membership" and group is None))
+                and mention.kind != "reference"
+                and mention.qualifier is None
+                and not all(e.section == "luu" for e in mention.evidence)
+            ):
+                decomposed = await _try_decompose_mention(
+                    mention, raw, registry, metadata, extraction, job_id, input_sha256
+                )
+                if decomposed:
+                    candidates, method, reason = decomposed, "decomposed_composite", None
             if not candidates and not reason:
                 candidates = [
                     r for r in registry.search(query, include_learning=False, local_only=local_province)
@@ -566,7 +670,7 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             recipient = chosen[key]
             recipient.mention_ids.append(mention.mention_id)
             recipient.evidence.extend(mention.evidence)
-    if getattr(registry, "tenant_id", None) == "vpub":
+    if not _subcall and getattr(registry, "tenant_id", None) == "vpub":
         suffix_match = re.search(r"/UBND-(KTTH|NNMT|XDCT|NC|KGVX|PVHCC)\b", metadata.sign_number or "", re.I)
         if suffix_match:
             _add_internal_by_email(chosen, registry, VPUB_DEPARTMENT_HEADS[suffix_match.group(1).upper()], "vpub_department_head_default")
@@ -601,6 +705,8 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
                 _add_internal_by_email(chosen, registry, "tuanpa@vpub.gialai.gov.vn", "vpub_cooperation_default")
     result.people = [r for r in chosen.values() if r.recipient_type == "INTERNAL_PERSON"]
     result.units = [r for r in chosen.values() if r.recipient_type != "INTERNAL_PERSON"]
+    if _subcall:
+        return result
     unit_codes = {r.code for r in result.units if r.sphere == "int_province_comm" and r.code}
     for g in getattr(registry, "unit_groups", []):
         if (
