@@ -22,7 +22,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from ai_document_sender.contracts import DocumentMetadata, Extraction
-from ai_document_sender.learning import bind_targets, index_learning
+from ai_document_sender.learning import bind_targets, index_learning, load_learning_file, normalize_learning_policy
+from ai_document_sender.learning_format import format_policy
 from ai_document_sender.learning_lint import (
     PAREN_PORTFOLIO_ENUM_RE,
     VAGUE_COMMUNE_RE,
@@ -508,15 +509,15 @@ async def run_cleanup(original_policy: dict, base_reg: Registry) -> tuple[dict, 
     return working_policy, summary
 
 
-async def verify_current(base_reg: Registry) -> int:
-    current_policy = json.loads(LEARNING_PATH.read_text(encoding="utf-8-sig"))
+async def verify_current(base_reg: Registry, baseline_rev: str = "HEAD") -> int:
+    current_policy = load_learning_file(LEARNING_PATH)
     cur_reg = clone_registry_with_learning(base_reg, current_policy)
     lint_report = lint_learning_policy(current_policy, cur_reg)
 
     baseline_policy = None
     try:
         proc = subprocess.run(
-            ["git", "show", "HEAD:resources/tenants/vpub/recipient_learning.v1.json"],
+            ["git", "show", f"{baseline_rev}:resources/tenants/vpub/recipient_learning.v1.json"],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -524,7 +525,7 @@ async def verify_current(base_reg: Registry) -> int:
             check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            baseline_policy = json.loads(proc.stdout)
+            baseline_policy = normalize_learning_policy(json.loads(proc.stdout))
     except Exception:
         baseline_policy = None
 
@@ -575,18 +576,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="Write cleaned recipient_learning.v1.json")
     parser.add_argument("--dry-run", action="store_true", help="Preview cleanup stats without writing (default)")
-    parser.add_argument("--verify", action="store_true", help="Verify current file lint + equivalence vs git HEAD")
+    parser.add_argument("--verify", action="store_true", help="Verify current file lint + equivalence vs a git revision")
+    parser.add_argument("--baseline", default="HEAD", help="git revision holding the baseline rule file (default HEAD)")
     args = parser.parse_args()
 
     base_reg = Registry(make_settings())
     if args.verify:
-        return asyncio.run(verify_current(base_reg))
+        return asyncio.run(verify_current(base_reg, args.baseline))
 
-    original_policy = json.loads(LEARNING_PATH.read_text(encoding="utf-8-sig"))
+    original_policy = load_learning_file(LEARNING_PATH)
     cleaned_policy, summary = asyncio.run(run_cleanup(original_policy, base_reg))
 
     orig_bytes = LEARNING_PATH.read_bytes()
-    cleaned_text = json.dumps(cleaned_policy, ensure_ascii=False, indent=2) + "\n"
+    cleaned_text, _ = format_policy(cleaned_policy, base_reg)
     cleaned_bytes = cleaned_text.encode("utf-8")
     summary["original_bytes"] = len(orig_bytes)
     summary["cleaned_bytes"] = len(cleaned_bytes)

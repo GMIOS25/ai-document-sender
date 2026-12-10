@@ -26,6 +26,16 @@ STRICT_ENTITY_QUALIFIERS = {
     "phong",
     "van phong",
 }
+_VAGUE_COMMUNE_RELATED_RE = re.compile(
+    r"^(?:(?:chủ\s+tịch\s+)?(?:ubnd|ủy\s+ban\s+nhân\s+dân)|(?:bí\s+thư\s+)?đảng\s+ủy)\s+"
+    r"(?:các\s+)?(?:xã\s*,?\s*phường|phường\s*,?\s*xã|xã|phường)\s+(?:có\s+)?liên\s+quan$",
+    re.I,
+)
+_EXPLICIT_LIST_DEFERRED_RE = re.compile(
+    r"\(\s*(?:có\s+)?(?:danh\s+sách|phụ\s+lục)\s+(?:gửi\s+)?kèm\s+theo\s*\)|"
+    r"\b(?:theo\s+danh\s+sách|theo\s+phụ\s+lục)\b",
+    re.I,
+)
 VPUB_DEPARTMENT_HEADS = {
     "KTTH": "phuongld@vpub.gialai.gov.vn",
     "NNMT": "canhvv@vpub.gialai.gov.vn",
@@ -431,6 +441,8 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             reason = "policy_unknown"
         elif normalize(raw) in {"nhu tren", "nhu kinh gui"} or mention.kind == "reference":
             reason = "unsupported_reference"
+        elif _VAGUE_COMMUNE_RELATED_RE.match(raw) or _EXPLICIT_LIST_DEFERRED_RE.search(raw):
+            reason = "context_dependent_selector"
         elif not node_candidates and (mention.kind == "group" or mention.quantifier in {"all", "plural"} or normalize(raw).startswith(("cac ", "toan bo ", "lanh dao "))):
             members = registry.group_members(combined)
             if members:
@@ -670,6 +682,36 @@ async def resolve_mentions(extraction, registry, metadata, job_id, input_sha256,
             recipient = chosen[key]
             recipient.mention_ids.append(mention.mention_id)
             recipient.evidence.extend(mention.evidence)
+    has_ubnd_commune = any(
+        r.sphere == "int_province_comm" and re.fullmatch(r"H21\.\d+", r.code) and int(r.code.split(".")[1]) >= 100
+        for r in chosen.values()
+    )
+    has_party_commune = any(
+        r.sphere == "ext_province_comm" and re.fullmatch(r"A21\.\d+", r.code) and int(r.code.split(".")[1]) >= 21
+        for r in chosen.values()
+    )
+    if result.unresolved and (has_ubnd_commune or has_party_commune):
+        remaining_unresolved = []
+        for item in result.unresolved:
+            raw_clean = unicodedata.normalize("NFC", item.raw).strip(" ;:-")
+            is_party = "đảng ủy" in raw_clean.lower()
+            if (
+                item.reason == "context_dependent_selector"
+                and _VAGUE_COMMUNE_RELATED_RE.match(raw_clean)
+                and any(e.section == "noi_nhan" for e in item.evidence)
+                and ((is_party and has_party_commune) or (not is_party and has_ubnd_commune))
+            ):
+                result.excluded.append(
+                    Excluded(
+                        mention_id=item.mention_id,
+                        raw=item.raw,
+                        evidence=item.evidence,
+                        reason="covered_by_explicit_communes",
+                    )
+                )
+            else:
+                remaining_unresolved.append(item)
+        result.unresolved = remaining_unresolved
     if not _subcall and getattr(registry, "tenant_id", None) == "vpub":
         suffix_match = re.search(r"/UBND-(KTTH|NNMT|XDCT|NC|KGVX|PVHCC)\b", metadata.sign_number or "", re.I)
         if suffix_match:

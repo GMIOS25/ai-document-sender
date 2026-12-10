@@ -10,9 +10,18 @@ PAREN_PORTFOLIO_ENUM_RE = re.compile(
     re.I,
 )
 VAGUE_COMMUNE_RE = re.compile(
-    r"^(?:ubnd\s+cac\s+xa\s+phuong.*(?:lien\s+quan|danh\s+sach\s+kem\s+theo)|.*duoc\s+kiem\s+toan.*danh\s+sach)",
+    r"^(?:(?:chu\s+tich\s+)?(?:ubnd|uy\s+ban\s+nhan\s+dan)|(?:bi\s+thu\s+)?dang\s+uy)\s+"
+    r"(?:cac\s+)?(?:xa|phuong).*(?:lien\s+quan|danh\s+sach|phu\s+luc|kem\s+theo)"
+    r"|.*(?:co\s+danh\s+sach|danh\s+sach\s+gui|theo\s+danh\s+sach|phu\s+luc).*kem\s+theo"
+    r"|.*duoc\s+kiem\s+toan.*danh\s+sach",
     re.I,
 )
+
+
+def _target_is_usable(target) -> bool:
+    """A target is a name string, or a dict carrying a name and/or a code."""
+    return isinstance(target, str) and bool(target.strip()) or (
+        isinstance(target, dict) and bool(target.get("name") or target.get("code")))
 
 
 def is_colon_enumeration(rule) -> bool:
@@ -48,12 +57,8 @@ def lint_learning_policy(policy: dict, registry) -> dict:
             group_target_sets[frozenset(m.recipient_id for m in members)] = gid
         if gdef.get("kind") == "targets":
             for t in gdef.get("targets", []):
-                if not t.get("recipient_type") or not t.get("sphere") or not (t.get("code") or t.get("recipient_id")):
-                    errors.append({
-                        "code": "invalid_binding",
-                        "group_id": gid,
-                        "detail": f"incomplete target metadata: {t}",
-                    })
+                if not _target_is_usable(t):
+                    errors.append({"code": "invalid_binding", "group_id": gid, "detail": f"target needs name or code: {t}"})
 
     seen_keys = {}
     inline_target_sets = defaultdict(list)
@@ -93,18 +98,14 @@ def lint_learning_policy(policy: dict, registry) -> dict:
             else:
                 member_ids = frozenset(m.recipient_id for m in members)
             for t in rule.get("targets", []):
-                if not t.get("recipient_type") or not t.get("sphere") or not (t.get("code") or t.get("recipient_id")):
-                    errors.append({
-                        "code": "invalid_binding",
-                        "index": idx,
-                        "raw_alias": raw,
-                        "detail": f"incomplete target metadata: {t}",
-                    })
+                if not _target_is_usable(t):
+                    errors.append({"code": "invalid_binding", "index": idx, "raw_alias": raw,
+                                   "detail": f"target needs name or code: {t}"})
         else:
             member_ids = frozenset()
 
         if is_doc_scoped:
-            warnings_step2.append({
+            errors.append({
                 "code": "doc_specific_context",
                 "index": idx,
                 "raw_alias": raw,
@@ -145,7 +146,7 @@ def lint_learning_policy(policy: dict, registry) -> dict:
                 inline_target_sets[member_ids].append((idx, raw))
 
         if VAGUE_COMMUNE_RE.match(normalize(raw)):
-            warnings_step2.append({
+            errors.append({
                 "code": "vague_commune_global",
                 "index": idx,
                 "raw_alias": raw,

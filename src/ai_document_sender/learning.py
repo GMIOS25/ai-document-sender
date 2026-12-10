@@ -45,30 +45,77 @@ def _canonical_lookup_forms(raw):
     return forms
 
 
-def read_learning(db_path):
-    path = db_path.parent / FILENAME
-    if not path.exists():
-        return {}
+def normalize_learning_policy(data):
+    """Fill the defaults that the compact rule file leaves out (in place).
+
+    - rule without `verification_status` is `verified`
+    - rule without `sections` uses the file-level `default_sections` (when present)
+    - target route without `verification_status` is `verified`
+    """
+    default_sections = data.get('default_sections')
+    for rule in data.get('rules', []):
+        rule.setdefault('verification_status', 'verified')
+        if default_sections and 'sections' not in rule:
+            rule['sections'] = list(default_sections)
+    for route in data.get('target_routes', []):
+        route.setdefault('verification_status', 'verified')
+    return data
+
+
+def load_learning_file(path):
     data = json.loads(path.read_text(encoding='utf-8-sig'))
     if data.get('version') != 1 or not data.get('organization_scope') or not isinstance(data.get('rules'), list):
         raise ValueError('Invalid recipient learning policy')
     if 'groups' in data and not isinstance(data['groups'], dict):
         raise ValueError('Invalid recipient learning policy groups')
+    return normalize_learning_policy(data)
+
+
+def normalize_review_candidates(data):
+    """Fill defaults omitted by the compact review candidates file (in place)."""
+    default_status = data.get('default_verification_status', 'review_required')
+    default_sections = data.get('default_sections')
+    default_reasons = data.get('default_review_reasons')
+    for rule in data.get('rules', []):
+        rule.setdefault('verification_status', default_status)
+        if default_sections and 'sections' not in rule:
+            rule['sections'] = list(default_sections)
+        if default_reasons and 'review_reasons' not in rule:
+            rule['review_reasons'] = list(default_reasons)
+    return data
+
+
+def load_review_candidates_file(path):
+    data = json.loads(path.read_text(encoding='utf-8-sig'))
+    if data.get('version') != 1 or not isinstance(data.get('rules'), list):
+        raise ValueError('Invalid recipient review candidates')
+    return normalize_review_candidates(data)
+
+
+def read_learning(db_path):
+    path = db_path.parent / FILENAME
+    if not path.exists():
+        return {}
+    data = load_learning_file(path)
     review_path = db_path.parent / REVIEW_FILENAME
     if review_path.exists():
         try:
-            r_data = json.loads(review_path.read_text(encoding='utf-8-sig'))
-            if r_data.get('version') == 1 and isinstance(r_data.get('rules'), list):
-                data['review_candidates'] = r_data.get('rules', [])
+            r_data = load_review_candidates_file(review_path)
+            data['review_candidates'] = r_data.get('rules', [])
         except Exception:
             pass
     return data
 
 
 def _bind_target_list(target_specs, registry):
+    """A target is a name string, or a dict with `name` and/or `code` (+ optional sphere/role/type)."""
     members = {}
     for target in target_specs:
-        if not target.get('code') and not target.get('sphere'):
+        if isinstance(target, str):
+            target = {'name': target}
+        if not target.get('name') and not target.get('code'):
+            return [], 'learned_target_missing'
+        if target.get('name') and not target.get('code') and not target.get('sphere'):
             routes = [route for route in registry.policy.get('learning', {}).get('target_routes', [])
                       if route.get('verification_status') == 'verified'
                       and normalize(route.get('name')) == normalize(target['name'])]
@@ -76,7 +123,7 @@ def _bind_target_list(target_specs, registry):
                 return [], 'learned_target_ambiguous'
             if routes:
                 target = {**routes[0], **target}
-        matches = registry.exact_name(target['name'])
+        matches = registry.exact_name(target['name']) if target.get('name') else registry.exact_code(target['code'])
         for field in ('role', 'code', 'sphere', 'recipient_type'):
             if target.get(field):
                 matches = [r for r in matches if normalize(getattr(r, field)) == normalize(target[field])]
